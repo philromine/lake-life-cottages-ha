@@ -6,28 +6,59 @@ import logging
 import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.loader import async_get_integration
 
-DOMAIN = "lake_life_cottages"
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["sensor"]
 
+# What it speaks to reservationapi (doc/home-assistant-design.md)
+PROTOCOL = 2
+
+# Seconds before it tries to connect again, and after its key was refused
+RETRY_SECONDS = 10
+REFUSED_RETRY_SECONDS = 60
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Lake Life Cottages integration from a config entry UI."""
-    url = entry.data["url"]
-    access_token = entry.data["access_token"]
+    _update_entities(hass, entry)
 
-    coordinator = WebSocketDataCoordinator(hass, url, access_token)
+    integration = await async_get_integration(hass, DOMAIN)
+    coordinator = WebSocketDataCoordinator(
+        hass,
+        entry.data["url"],
+        entry.data["access_token"],
+        str(integration.version),
+    )
     coordinator.start_websocket_loop()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+@callback
+def _update_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Bring the sensors of versions before 1.1.0 up to date.
+
+    The connection sensor was identified by the server's address, which can
+    change now. The Site Status sensor is gone.
+    """
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.unique_id.endswith("_site_status"):
+            registry.async_remove(entity.entity_id)
+        elif entity.unique_id.endswith("_connection_status"):
+            unique_id = f"{entry.entry_id}_connection_status"
+            if entity.unique_id != unique_id:
+                registry.async_update_entity(entity.entity_id, new_unique_id=unique_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -42,7 +73,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
     """Coordinator that handles a authenticated persistent WebSocket push connection."""
 
-    def __init__(self, hass: HomeAssistant, url: str, access_token: str) -> None:
+    def __init__(
+        self, hass: HomeAssistant, url: str, access_token: str, version: str
+    ) -> None:
         """Initialize the coordinator."""
         super().__init__(
             hass,
@@ -52,8 +85,8 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
         )
         self.url = url
         self._access_token = access_token
-        # whether it's signed in now (not in the data, which each message from
-        # reservationapi replaces)
+        self._version = version
+        # whether it's signed in now
         self.connected = False
         self._session = async_get_clientsession(hass)
         self._bg_task: asyncio.Task | None = None
@@ -92,7 +125,7 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                                 "Expected text handshake; received: %s", first_msg.type
                             )
                             await ws.close()
-                            await asyncio.sleep(10)
+                            await asyncio.sleep(RETRY_SECONDS)
                             continue
 
                         challenge = first_msg.json()
@@ -102,16 +135,17 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                                 challenge.get("type"),
                             )
                             await ws.close()
-                            await asyncio.sleep(10)
+                            await asyncio.sleep(RETRY_SECONDS)
                             continue
 
                     # Phase 2: Send auth credentials payload in response
-                    # ("client" tells reservationapi this isn't cottagecontrolapi, so
-                    # it's sent cottage states but no site requests)
+                    # ("client" tells reservationapi this isn't cottagecontrolapi)
                     auth_payload = {
                         "type": "auth",
                         "access_token": self._access_token,
                         "client": "home_assistant",
+                        "protocol": PROTOCOL,
+                        "version": self._version,
                     }
                     await ws.send_json(auth_payload)
                     _LOGGER.debug("Authentication payload sent over socket")
@@ -124,7 +158,7 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                                 "Invalid response received during auth verification"
                             )
                             await ws.close()
-                            await asyncio.sleep(10)
+                            await asyncio.sleep(RETRY_SECONDS)
                             continue
 
                         auth_result = response_msg.json()
@@ -134,13 +168,11 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                                 auth_result.get("message", "Unknown"),
                             )
                             await ws.close()
-                            await asyncio.sleep(10)
+                            await asyncio.sleep(REFUSED_RETRY_SECONDS)
                             continue
 
                     # Phase 4: Authorized stream pipeline loop (NO global timeout wrapper)
-                    _LOGGER.info(
-                        "WebSocket handshake successful! Streaming telemetry data..."
-                    )
+                    _LOGGER.info("Signed in to %s", self.url)
                     self.connected = True
                     self.async_set_updated_data({"connected": True})
 
@@ -148,19 +180,18 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                         if msg.type == aiohttp.WSMsgType.TEXT:
                             try:
                                 payload = msg.json()
-                                if payload.get("type") == "heartbeat":
-                                    _LOGGER.info("Heartbeat received")
+                                if (
+                                    isinstance(payload, dict)
+                                    and payload.get("type") == "heartbeat"
+                                ):
+                                    _LOGGER.debug("Heartbeat received")
                                     continue
 
-                                # Site requests are for cottagecontrolapi and can
-                                # carry lock codes: never keep (or log) one, since
-                                # this data becomes the Site Status sensor's
-                                # attributes, which Home Assistant records
-                                if "command" in payload:
-                                    _LOGGER.debug("Ignoring a site request")
-                                    continue
-
-                                self.async_set_updated_data(payload)
+                                # Nothing else is used yet. With the key shared
+                                # with cottagecontrolapi it's sent the cottages'
+                                # states. (Not logged: a message could have a
+                                # lock code.)
+                                _LOGGER.debug("Ignoring a message")
                             except ValueError as json_err:
                                 _LOGGER.error(
                                     "Failed to parse malformed JSON frame: %s", json_err
@@ -180,7 +211,7 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                     if not ws.closed:
                         await ws.close()
 
-            except (aiohttp.ClientError, TimeoutError) as err:
+            except (aiohttp.ClientError, TimeoutError, TypeError, ValueError) as err:
                 _LOGGER.warning(
                     "Network connection failure or handshake timeout to %s: %s. Retrying...",
                     self.url,
@@ -191,7 +222,7 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
             self.async_set_updated_data({"connected": False})
 
             try:
-                await asyncio.sleep(10)
+                await asyncio.sleep(RETRY_SECONDS)
             except asyncio.CancelledError:
                 _LOGGER.debug("Sleep broken by task cancellation request")
                 break

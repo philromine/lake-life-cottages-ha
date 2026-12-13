@@ -1,0 +1,28 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Lake Life Cottages",
+        "description": "Enter the server address and API key from Administrator, System Setup, Properties.",
+        "data": {
+          "url": "Server address",
+          "access_token": "API key"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the connection",
+        "description": "Enter the server address and API key from Administrator, System Setup, Properties.",
+        "data": {
+          "url": "Server address",
+          "access_token": "API key"
+        }
+      }
+    },
+    "error": {
+      "invalid_url_protocol": "The server address must start with ws:// or wss://"
+    },
+    "abort": {
+      "reconfigure_successful": "The connection was changed."
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # Lake Life Cottages for Home Assistant
 
-Connects Home Assistant to the Lake Life Cottages reservation system and shows the status of each cottage. It's made for our own site and needs an API key for our reservation server.
+Connects Home Assistant to the Lake Life Cottages reservation system. It's made for our own site and needs an API key for our reservation server.
 
 ## Install
 
@@ -18,9 +18,12 @@ If the integration was copied in by hand before, do steps 1 to 3 only, then rest
 
 New versions appear under **Settings > Updates**. Install the update, then restart Home Assistant.
 
+## Change the key or server address
+
+Go to **Settings > Devices & services > Lake Life Cottages**, open the menu next to the connection, and select **Reconfigure**.
+
 ## Sensors
 
 | Sensor                      | Shows                                                               |
 | --------------------------- | ------------------------------------------------------------------- |
-| Site Status                 | The cottage states last received, in its attributes                 |
 | WebSocket Connection Status | `Connected` while signed in to the server, otherwise `Disconnected` |
