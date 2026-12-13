@@ -4,18 +4,19 @@ Connects Home Assistant to the Lake Life Cottages reservation system and shows t
 
 ## Install
 
-1. In HACS, open the menu at the top right and choose **Custom repositories**.
-2. Enter `https://github.com/philromine/lake-life-cottages-ha`, choose the type **Integration**, and add it.
-3. Find **Lake Life Cottages** in HACS and download it.
-4. Restart Home Assistant.
-5. Go to **Settings > Devices & services > Add integration** and choose **Lake Life Cottages**.
-6. Enter the server's WebSocket address, which starts with `wss://`, and the API key.
+You need Home Assistant 2026.11 or newer, which has the Marketplace built in.
 
-If the integration was copied in by hand before, do steps 1 to 4 only. The address and key already entered are kept.
+1. Go to **Settings > Marketplace** and select **Add from link**.
+2. Enter `https://github.com/philromine/lake-life-cottages-ha` and select **Add**. If you're asked to connect GitHub, follow the steps shown.
+3. Open **Lake Life Cottages** in the Marketplace and select **Install**.
+4. If its setup doesn't open by itself, go to **Settings > Devices & services > Add integration** and choose **Lake Life Cottages**.
+5. Enter the server's WebSocket address, which starts with `wss://`, and the API key.
+
+If the integration was copied in by hand before, do steps 1 to 3 only, then restart Home Assistant. The address and key already entered are kept.
 
 ## Update
 
-HACS shows an update when there's a new release. Download it, then restart Home Assistant.
+New versions appear under **Settings > Updates**. Install the update, then restart Home Assistant.
 
 ## Sensors
 
