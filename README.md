@@ -16,7 +16,7 @@ If the integration was copied in by hand before, do steps 1 to 3 only, then rest
 
 ## Choose the devices to share
 
-Nothing is shared until you choose it. Go to **Settings > Devices & services > Lake Life Cottages** and select **Configure**, then choose the locks, thermostats, switches and sensors the reservation system can see. To start with all the locks and thermostats, turn on **Add every lock and thermostat** and select **Submit**: they're filled in for you to look over, and saved when you submit again.
+Nothing is shared until you choose it. Go to **Settings > Devices & services > Lake Life Cottages** and select the gear icon (**Configure**) next to the connection, then choose the locks, thermostats, switches and sensors the reservation system can see. To start with all the locks and thermostats, turn on **Add every lock and thermostat** and select **Submit**: they're filled in for you to look over, and saved when you submit again.
 
 For each device, the server is sent its name, its state, its battery level, and a thermostat's temperatures. Lock codes are never sent.
 
