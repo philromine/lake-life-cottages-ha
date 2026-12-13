@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from typing import Any
 
 import aiohttp
 
@@ -13,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN
+from .devices import SharedDevices
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry.data["url"],
         entry.data["access_token"],
         str(integration.version),
+        dict(entry.options),
     )
     coordinator.start_websocket_loop()
 
@@ -74,7 +77,12 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
     """Coordinator that handles a authenticated persistent WebSocket push connection."""
 
     def __init__(
-        self, hass: HomeAssistant, url: str, access_token: str, version: str
+        self,
+        hass: HomeAssistant,
+        url: str,
+        access_token: str,
+        version: str,
+        options: dict[str, list[str]],
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -90,6 +98,8 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
         self.connected = False
         self._session = async_get_clientsession(hass)
         self._bg_task: asyncio.Task | None = None
+        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._devices = SharedDevices(hass, options, self._send)
 
     def start_websocket_loop(self) -> None:
         """Spawn the persistent background listener loop."""
@@ -99,9 +109,28 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
 
     def stop_websocket_loop(self) -> None:
         """Cancel the loop safely during integration unloads or restarts."""
+        self._devices.stop()
         if self._bg_task and not self._bg_task.done():
             self._bg_task.cancel()
             _LOGGER.info("WebSocket background task cancelled successfully")
+
+    @callback
+    def _send(self, message: dict[str, Any]) -> None:
+        """Send a message, if it's still connected."""
+        if self._ws is not None:
+            self.hass.async_create_background_task(
+                self._async_send(self._ws, message), name=f"{DOMAIN}_send"
+            )
+
+    async def _async_send(
+        self, ws: aiohttp.ClientWebSocketResponse, message: dict[str, Any]
+    ) -> None:
+        """Send a message on one connection."""
+        try:
+            await ws.send_json(message)
+        except (aiohttp.ClientError, ConnectionError) as err:
+            # (it's closing: everything is sent again on the next one)
+            _LOGGER.debug("Couldn't send %s: %s", message["type"], err)
 
     async def _async_maintain_connection(self) -> None:
         """Handle persistent socket connection and in-band challenge validation."""
@@ -175,6 +204,11 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                     _LOGGER.info("Signed in to %s", self.url)
                     self.connected = True
                     self.async_set_updated_data({"connected": True})
+                    # (with the key shared with cottagecontrolapi it isn't
+                    # told which property it is, and there's nothing to share)
+                    if "name" in auth_result:
+                        self._ws = ws
+                        self._devices.start()
 
                     async for msg in ws:
                         if msg.type == aiohttp.WSMsgType.TEXT:
@@ -207,6 +241,8 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                             break
 
                 finally:
+                    self._ws = None
+                    self._devices.stop()
                     # Ensure the socket always explicitly closes cleanly if exceptions happen inside
                     if not ws.closed:
                         await ws.close()

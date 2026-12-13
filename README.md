@@ -14,6 +14,12 @@ You need Home Assistant 2026.11 or newer, which has the Marketplace built in.
 
 If the integration was copied in by hand before, do steps 1 to 3 only, then restart Home Assistant. The address and key already entered are kept.
 
+## Choose the devices to share
+
+Nothing is shared until you choose it. Go to **Settings > Devices & services > Lake Life Cottages** and select **Configure**, then choose the locks, thermostats, switches and sensors the reservation system can see. To start with all the locks and thermostats, turn on **Add every lock and thermostat** and select **Submit**: they're filled in for you to look over, and saved when you submit again.
+
+For each device, the server is sent its name, its state, its battery level, and a thermostat's temperatures. Lock codes are never sent.
+
 ## Update
 
 New versions appear under **Settings > Updates**. Install the update, then restart Home Assistant.

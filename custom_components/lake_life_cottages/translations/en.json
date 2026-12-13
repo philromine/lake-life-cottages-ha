@@ -24,5 +24,26 @@
     "abort": {
       "reconfigure_successful": "The connection was changed."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Devices to share",
+        "description": "Choose the devices the reservation system can see and use. Nothing else is shared.",
+        "data": {
+          "add_all": "Add every lock and thermostat",
+          "lock": "Locks",
+          "thermostat": "Thermostats",
+          "switch": "Switches",
+          "sensor": "Sensors"
+        },
+        "data_description": {
+          "add_all": "Fills them in below, to look over before you submit."
+        }
+      }
+    },
+    "error": {
+      "no_unique_id": "One of these can't be shared, because it has no unique ID in Home Assistant."
+    }
   }
 }
