@@ -1,0 +1,16 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to WebSocket Device",
+        "data": {
+          "url": "WebSocket Stream URL",
+          "access_token": "API Key"
+        }
+      }
+    },
+    "error": {
+      "invalid_url_protocol": "The URL protocol must start with ws:// or wss://"
+    }
+  }
+}
