@@ -18,7 +18,17 @@ If the integration was copied in by hand before, do steps 1 to 3 only, then rest
 
 Nothing is shared until you choose it. Go to **Settings > Devices & services > Lake Life Cottages** and select the gear icon (**Configure**) next to the connection, then choose the locks, thermostats, switches and sensors the reservation system can see. To start with all the locks and thermostats, turn on **Add every lock and thermostat** and select **Submit**: they're filled in for you to look over, and saved when you submit again.
 
-For each device, the server is sent its name, its state, its battery level, and a thermostat's temperatures. Lock codes are never sent.
+For each device, the server is sent its name, its state, its battery level, and a thermostat's temperatures. Lock codes are never sent to the server.
+
+## What the server can do
+
+Only to the devices you share, and only once an administrator has the reservation system control them:
+
+- set and clear a Z-Wave lock's codes, in slot 2 (the guest's) and slots 40 to 60 (staff). Other slots are never changed.
+- set a thermostat's temperatures
+- lock or unlock a lock, or turn on a switch
+
+Codes are written to the lock directly and then read back from it to check them. They aren't logged, shown in a sensor, or saved in Home Assistant's history.
 
 ## Update
 

@@ -15,13 +15,14 @@ from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN
 from .devices import SharedDevices
+from .targets import Targets
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["sensor"]
 
 # What it speaks to reservationapi (doc/home-assistant-design.md)
-PROTOCOL = 2
+PROTOCOL = 3
 
 # Seconds before it tries to connect again, and after its key was refused
 RETRY_SECONDS = 10
@@ -100,6 +101,7 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
         self._bg_task: asyncio.Task | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._devices = SharedDevices(hass, options, self._send)
+        self._targets = Targets(hass, options, self._send)
 
     def start_websocket_loop(self) -> None:
         """Spawn the persistent background listener loop."""
@@ -110,6 +112,7 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
     def stop_websocket_loop(self) -> None:
         """Cancel the loop safely during integration unloads or restarts."""
         self._devices.stop()
+        self._targets.stop()
         if self._bg_task and not self._bg_task.done():
             self._bg_task.cancel()
             _LOGGER.info("WebSocket background task cancelled successfully")
@@ -221,11 +224,21 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                                     _LOGGER.debug("Heartbeat received")
                                     continue
 
-                                # Nothing else is used yet. With the key shared
-                                # with cottagecontrolapi it's sent the cottages'
-                                # states. (Not logged: a message could have a
+                                if (
+                                    self._ws is not None
+                                    and isinstance(payload, dict)
+                                    and payload.get("type") in ("targets", "action")
+                                ):
+                                    self._targets.receive(payload)
+                                    continue
+
+                                # With the key shared with cottagecontrolapi
+                                # it's sent the cottages' states, which aren't
+                                # used. (Not logged: a message could have a
                                 # lock code.)
                                 _LOGGER.debug("Ignoring a message")
+                            except KeyError:
+                                _LOGGER.error("Ignoring a message with parts missing")
                             except ValueError as json_err:
                                 _LOGGER.error(
                                     "Failed to parse malformed JSON frame: %s", json_err
