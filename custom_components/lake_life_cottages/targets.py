@@ -45,6 +45,9 @@ STAFF_SLOTS = range(40, 61)
 # Tries at each target, and how long to keep starting them (seconds)
 TRIES = 3
 BUDGET_SECONDS = 120
+# Waits after a try at a code that failed: a lock can be out of reach, or
+# busy, for a moment
+RETRY_DELAYS = (15, 30)
 # Waits before reading a lock's code back, after setting it
 READ_DELAYS = (3, 10)
 # How long a device has to show that it did as asked
@@ -334,6 +337,7 @@ class _Codes:
         if slot != GUEST_SLOT and slot not in STAFF_SLOTS:
             raise TargetError(f"Slot {slot} isn't one that's looked after here")
         # (only here: a Home Assistant without Z-Wave doesn't have these)
+        from zwave_js_server.const import CommandClass, NodeStatus  # noqa: PLC0415
         from zwave_js_server.exceptions import (  # noqa: PLC0415
             BaseZwaveJSServerError,
             NotFoundError,
@@ -345,6 +349,8 @@ class _Codes:
         )
 
         self._lock = lock
+        self._user_code = CommandClass.USER_CODE
+        self._dead = NodeStatus.DEAD
         self._error = BaseZwaveJSServerError
         self._not_found = NotFoundError
         self._slot = slot
@@ -376,9 +382,19 @@ class _Codes:
         problem = "The lock didn't answer"
         # (it may be right already: then there's nothing to set)
         setting = saved["in_use"] is not None and not self._holds(saved, code)
-        for _ in range(TRIES):
+        failed = False
+        for attempt in range(TRIES):
+            if failed:
+                await asyncio.sleep(RETRY_DELAYS[attempt - 1])
+            failed = True
             try:
-                if not await self._node.async_ping():
+                # (only one that Z-Wave has given up on is pinged: a ping is
+                # sent just once, and a lock that misses it is taken for dead,
+                # but anything else is sent up to 3 times)
+                if (
+                    self._node.status == self._dead
+                    and not await self._node.async_ping()
+                ):
                     problem = "The lock didn't answer"
                 elif setting:
                     if code is None:
@@ -387,18 +403,25 @@ class _Codes:
                         await self._lock.set_usercode(self._node, self._slot, code)
                     for delay in READ_DELAYS:
                         await asyncio.sleep(delay)
-                        if await self._read(code):
+                        found = await self._read(code)
+                        if found:
                             return
                     problem = (
-                        "The code is still on the lock"
+                        "The lock didn't answer"
+                        if found is None
+                        else "The code is still on the lock"
                         if code is None
                         else "The lock doesn't have the code"
                     )
-                elif await self._read(code):
-                    return
                 else:
-                    setting = True
-                    continue
+                    found = await self._read(code)
+                    if found:
+                        return
+                    problem = "The lock didn't answer"
+                    if found is False:
+                        # (it answered, so it can be set right away)
+                        setting = True
+                        failed = False
             except self._error as err:
                 problem = f"Z-Wave couldn't do it ({type(err).__name__})"
                 setting = True
@@ -406,8 +429,18 @@ class _Codes:
                 break
         raise TargetError(problem)
 
-    async def _read(self, code: str | None) -> bool:
-        """Return whether the lock itself says it has the code."""
-        return self._holds(
-            await self._lock.get_usercode_from_node(self._node, self._slot), code
-        )
+    async def _read(self, code: str | None) -> bool | None:
+        """Return whether the lock itself says it has the code.
+
+        None if it didn't say: what Z-Wave has saved is only what it was sent.
+        """
+        try:
+            found = await self._node.async_invoke_cc_api(
+                self._user_code, "get", self._slot, wait_for_result=True
+            )
+        except KeyError:
+            # (how the library takes a lock's having sent nothing back)
+            found = None
+        if not found:
+            return None
+        return self._holds(self._lock.get_usercode(self._node, self._slot), code)
