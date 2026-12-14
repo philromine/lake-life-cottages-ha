@@ -48,8 +48,10 @@ BUDGET_SECONDS = 120
 # Waits after a try at a code that failed: a lock can be out of reach, or
 # busy, for a moment
 RETRY_DELAYS = (15, 30)
-# Waits before reading a lock's code back, after setting it
-READ_DELAYS = (3, 10)
+# How long a lock is left alone between one thing it's sent and the next, and
+# before a code is read a second time, if it answered without having it yet
+GAP_SECONDS = 5
+SECOND_READ_SECONDS = 10
 # How long a device has to show that it did as asked
 STATE_SECONDS = 45
 # Devices worked on at once (a Z-Wave network is slow)
@@ -82,6 +84,24 @@ class Target(NamedTuple):
     confirmed: bool  # it was true when it was last checked
 
 
+class _Pace:
+    """Leaves a lock alone for a moment between things it's sent."""
+
+    def __init__(self) -> None:
+        """Start with nothing sent."""
+        self._last: float | None = None
+
+    async def wait(self) -> None:
+        """Wait until the next thing can be sent."""
+        if self._last is not None:
+            await asyncio.sleep(max(0, self._last + GAP_SECONDS - time.monotonic()))
+
+    @callback
+    def sent(self) -> None:
+        """Count from now: something was just sent, and answered or not."""
+        self._last = time.monotonic()
+
+
 class Targets:
     """Carries out targets and actions, one at a time for each device."""
 
@@ -101,6 +121,7 @@ class Targets:
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._actions: dict[asyncio.Task[None], str] = {}
         self._device_locks: dict[str, asyncio.Lock] = {}
+        self._paces: dict[str, _Pace] = {}
         self._at_once = asyncio.Semaphore(AT_ONCE)
 
     @callback
@@ -164,6 +185,10 @@ class Targets:
         """Return what keeps two things from being done to a device at once."""
         return self._device_locks.setdefault(device, asyncio.Lock())
 
+    def _pace_of(self, device: str) -> _Pace:
+        """Return what keeps things sent to a lock apart."""
+        return self._paces.setdefault(device, _Pace())
+
     @callback
     def _entry(self, device: str) -> tuple[str, er.RegistryEntry]:
         """Return a shared device's kind and entity."""
@@ -177,7 +202,7 @@ class Targets:
         kind, entry = self._entry(device)
         name, _, slot = target.item.partition(":")
         if kind == "lock" and name == "code" and slot.isdecimal():
-            await _Codes(self._hass, entry, int(slot)).make(
+            await _Codes(self._hass, entry, int(slot), self._pace_of(device)).make(
                 target.value, target.confirmed
             )
         elif kind == "thermostat" and name == "temperature":
@@ -302,15 +327,20 @@ class Targets:
             except TimeoutError as err:
                 raise TargetError("The device was busy for too long") from err
             try:
+                pace = self._pace_of(device)
+                await pace.wait()
                 # (a free device doesn't have to be waited for, so being late
                 # isn't noticed above)
                 if time.monotonic() >= expires:
                     raise TargetError("It was too late to do it")
-                await self._call(domain, action, entity_id)
-                if not await self._reaches(
-                    entity_id, lambda state: state.state == after
-                ):
-                    raise TargetError(f"It isn't {after}")
+                try:
+                    await self._call(domain, action, entity_id)
+                    if not await self._reaches(
+                        entity_id, lambda state: state.state == after
+                    ):
+                        raise TargetError(f"It isn't {after}")
+                finally:
+                    pace.sent()
             finally:
                 self._lock_of(device).release()
         except TargetError as err:
@@ -330,7 +360,9 @@ class Targets:
 class _Codes:
     """One slot of a Z-Wave lock."""
 
-    def __init__(self, hass: HomeAssistant, entry: er.RegistryEntry, slot: int) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: er.RegistryEntry, slot: int, pace: _Pace
+    ) -> None:
         """Find the lock's Z-Wave node."""
         if entry.platform != "zwave_js":
             raise TargetError("Only a Z-Wave lock's codes can be set")
@@ -338,6 +370,9 @@ class _Codes:
             raise TargetError(f"Slot {slot} isn't one that's looked after here")
         # (only here: a Home Assistant without Z-Wave doesn't have these)
         from zwave_js_server.const import CommandClass, NodeStatus  # noqa: PLC0415
+        from zwave_js_server.const.command_class.lock import (  # noqa: PLC0415
+            CodeSlotStatus,
+        )
         from zwave_js_server.exceptions import (  # noqa: PLC0415
             BaseZwaveJSServerError,
             NotFoundError,
@@ -350,10 +385,12 @@ class _Codes:
 
         self._lock = lock
         self._user_code = CommandClass.USER_CODE
+        self._in_use = CodeSlotStatus.ENABLED
         self._dead = NodeStatus.DEAD
         self._error = BaseZwaveJSServerError
         self._not_found = NotFoundError
         self._slot = slot
+        self._pace = pace
         try:
             self._node = async_get_node_from_entity_id(hass, entry.entity_id)
         except ValueError as err:
@@ -391,21 +428,17 @@ class _Codes:
                 # (only one that Z-Wave has given up on is pinged: a ping is
                 # sent just once, and a lock that misses it is taken for dead,
                 # but anything else is sent up to 3 times)
-                if (
-                    self._node.status == self._dead
-                    and not await self._node.async_ping()
-                ):
+                if self._node.status == self._dead and not await self._ping():
                     problem = "The lock didn't answer"
                 elif setting:
-                    if code is None:
-                        await self._lock.clear_usercode(self._node, self._slot)
-                    else:
-                        await self._lock.set_usercode(self._node, self._slot, code)
-                    for delay in READ_DELAYS:
-                        await asyncio.sleep(delay)
+                    await self._set(code)
+                    found = await self._read(code)
+                    if found is False:
+                        # (it can be slow to save one)
+                        await asyncio.sleep(SECOND_READ_SECONDS)
                         found = await self._read(code)
-                        if found:
-                            return
+                    if found:
+                        return
                     problem = (
                         "The lock didn't answer"
                         if found is None
@@ -429,18 +462,45 @@ class _Codes:
                 break
         raise TargetError(problem)
 
+    async def _ping(self) -> bool:
+        """Return whether the lock answers."""
+        await self._pace.wait()
+        try:
+            return await self._node.async_ping()
+        finally:
+            self._pace.sent()
+
+    async def _invoke(self, method: str, *args: Any) -> Any:
+        """Send the lock a command about its codes, and return its answer."""
+        await self._pace.wait()
+        try:
+            return await self._node.async_invoke_cc_api(
+                self._user_code, method, *args, wait_for_result=True
+            )
+        except KeyError:
+            # (how the library takes there being nothing in the answer)
+            return None
+        finally:
+            self._pace.sent()
+
+    async def _set(self, code: str | None) -> None:
+        """Send the lock a code for the slot, or clear it.
+
+        Not by setting Z-Wave's value for it, as the library's set_usercode
+        does. Z-Wave JS then reads the code back a second later, and sends
+        that just once: a lock that misses it is taken for dead, and all that's
+        waiting for it is dropped. _read is sent up to 3 times.
+        """
+        if code is None:
+            await self._invoke("clear", self._slot)
+        else:
+            await self._invoke("set", self._slot, int(self._in_use), code)
+
     async def _read(self, code: str | None) -> bool | None:
         """Return whether the lock itself says it has the code.
 
-        None if it didn't say: what Z-Wave has saved is only what it was sent.
+        None if it didn't say: what Z-Wave has saved isn't an answer.
         """
-        try:
-            found = await self._node.async_invoke_cc_api(
-                self._user_code, "get", self._slot, wait_for_result=True
-            )
-        except KeyError:
-            # (how the library takes a lock's having sent nothing back)
-            found = None
-        if not found:
+        if not await self._invoke("get", self._slot):
             return None
         return self._holds(self._lock.get_usercode(self._node, self._slot), code)
