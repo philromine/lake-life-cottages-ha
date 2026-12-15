@@ -1,0 +1,28 @@
+send_staff_alert:
+  fields:
+    title:
+      required: true
+      example: "Motion detected"
+      selector:
+        text:
+    message:
+      example: "The living room's motion sensor saw someone."
+      selector:
+        text:
+          multiline: true
+    kind:
+      default: other
+      selector:
+        select:
+          translation_key: alert_kind
+          options:
+            - door
+            - code
+            - motion
+            - water
+            - other
+    place:
+      selector:
+        entity:
+          integration: lake_life_cottages
+          domain: sensor

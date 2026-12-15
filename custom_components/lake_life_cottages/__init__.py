@@ -3,12 +3,18 @@
 import asyncio
 import logging
 from typing import Any
+import uuid
 
 import aiohttp
 
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv, entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.loader import async_get_integration
@@ -28,6 +34,81 @@ PROTOCOL = 3
 RETRY_SECONDS = 10
 REFUSED_RETRY_SECONDS = 60
 
+# The staff alerts an automation can send, and how long it waits to hear
+# they were sent (seconds)
+ALERT_KINDS = ("door", "code", "motion", "water", "other")
+ALERT_SECONDS = 15
+
+SERVICE_SEND_STAFF_ALERT = "send_staff_alert"
+SEND_STAFF_ALERT_SCHEMA = vol.Schema(
+    {
+        vol.Required("title"): vol.All(cv.string, vol.Length(min=1, max=120)),
+        vol.Optional("message"): vol.All(cv.string, vol.Length(max=1000)),
+        vol.Optional("kind", default="other"): vol.In(ALERT_KINDS),
+        vol.Optional("place"): cv.entity_id,
+    }
+)
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+def places_signal(entry_id: str) -> str:
+    """Return the signal sent when a connection's places change."""
+    return f"{DOMAIN}_places_{entry_id}"
+
+
+def place_unique_id(entry_id: str, place_id: str) -> str:
+    """Return a place status sensor's unique ID."""
+    return f"{entry_id}_place_{place_id}"
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Offer the Send staff alert action."""
+
+    async def send_staff_alert(call: ServiceCall) -> None:
+        """Have the reservation system send a staff alert."""
+        coordinators: dict[str, WebSocketDataCoordinator] = hass.data.get(DOMAIN, {})
+        place_id: str | None = None
+        coordinator: WebSocketDataCoordinator | None = None
+        if "place" in call.data:
+            # (a place's status sensor says which connection and place)
+            entity = er.async_get(hass).async_get(call.data["place"])
+            coordinator = (
+                coordinators.get(entity.config_entry_id)
+                if entity and entity.config_entry_id
+                else None
+            )
+            prefix = f"{entity.config_entry_id}_place_" if entity else ""
+            if (
+                coordinator is None
+                or entity is None
+                or not entity.unique_id.startswith(prefix)
+            ):
+                raise ServiceValidationError(
+                    f"{call.data['place']} isn't a Lake Life Cottages place's status"
+                )
+            place_id = entity.unique_id.removeprefix(prefix)
+        elif len(coordinators) == 1:
+            coordinator = next(iter(coordinators.values()))
+        else:
+            raise ServiceValidationError(
+                "Choose a place, so it's clear which connection sends the alert"
+            )
+        await coordinator.async_send_alert(
+            call.data["kind"],
+            call.data["title"],
+            call.data.get("message"),
+            place_id,
+        )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SEND_STAFF_ALERT,
+        send_staff_alert,
+        schema=SEND_STAFF_ALERT_SCHEMA,
+    )
+    return True
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Lake Life Cottages integration from a config entry UI."""
@@ -36,6 +117,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     integration = await async_get_integration(hass, DOMAIN)
     coordinator = WebSocketDataCoordinator(
         hass,
+        entry.entry_id,
         entry.data["url"],
         entry.data["access_token"],
         str(integration.version),
@@ -80,6 +162,7 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
     def __init__(
         self,
         hass: HomeAssistant,
+        entry_id: str,
         url: str,
         access_token: str,
         version: str,
@@ -92,8 +175,13 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
             name=DOMAIN,
             update_interval=None,
         )
+        self.entry_id = entry_id
         self.url = url
         self._access_token = access_token
+        # the places at its address, by their reservables' IDs, as last sent
+        self.places: dict[str, dict[str, Any]] = {}
+        # alerts sent, waiting to hear what came of them, by their IDs
+        self._alerts: dict[str, asyncio.Future[str | None]] = {}
         self._version = version
         # whether it's signed in now
         self.connected = False
@@ -116,6 +204,56 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
         if self._bg_task and not self._bg_task.done():
             self._bg_task.cancel()
             _LOGGER.info("WebSocket background task cancelled successfully")
+
+    async def async_send_alert(
+        self, kind: str, title: str, message: str | None, place: str | None
+    ) -> None:
+        """Send a staff alert, and raise if it isn't sent."""
+        if self._ws is None:
+            raise HomeAssistantError("Not connected to the reservation system")
+        if place is not None and place not in self.places:
+            raise ServiceValidationError("That place isn't there any more")
+        id_ = uuid.uuid4().hex
+        answer: asyncio.Future[str | None] = self.hass.loop.create_future()
+        self._alerts[id_] = answer
+        try:
+            self._send(
+                {
+                    "type": "alert",
+                    "id": id_,
+                    "kind": kind,
+                    "title": title,
+                    **({"message": message} if message else {}),
+                    **({"place": place} if place else {}),
+                }
+            )
+            try:
+                async with asyncio.timeout(ALERT_SECONDS):
+                    error = await answer
+            except TimeoutError as err:
+                raise HomeAssistantError(
+                    "The reservation system didn't say whether it sent the alert"
+                ) from err
+        finally:
+            self._alerts.pop(id_, None)
+        if error is not None:
+            raise HomeAssistantError(f"The alert wasn't sent: {error}")
+
+    @callback
+    def _receive_places(self, places: list[dict[str, Any]]) -> None:
+        """Keep the places, and have their sensors brought up to date."""
+        self.places = {place["id"]: place for place in places}
+        async_dispatcher_send(self.hass, places_signal(self.entry_id))
+        self.async_update_listeners()
+
+    @callback
+    def _receive_alert_result(self, payload: dict[str, Any]) -> None:
+        """Pass on what came of an alert."""
+        answer = self._alerts.get(payload["id"])
+        if answer is not None and not answer.done():
+            answer.set_result(
+                None if payload["ok"] else str(payload.get("error", "no reason"))
+            )
 
     @callback
     def _send(self, message: dict[str, Any]) -> None:
@@ -232,6 +370,14 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                                     self._targets.receive(payload)
                                     continue
 
+                                if self._ws is not None and isinstance(payload, dict):
+                                    if payload.get("type") == "places":
+                                        self._receive_places(payload["places"])
+                                        continue
+                                    if payload.get("type") == "alert_result":
+                                        self._receive_alert_result(payload)
+                                        continue
+
                                 # With the key shared with cottagecontrolapi
                                 # it's sent the cottages' states, which aren't
                                 # used. (Not logged: a message could have a
@@ -256,6 +402,9 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                 finally:
                     self._ws = None
                     self._devices.stop()
+                    for answer in self._alerts.values():
+                        if not answer.done():
+                            answer.set_result("the connection closed")
                     # Ensure the socket always explicitly closes cleanly if exceptions happen inside
                     if not ws.closed:
                         await ws.close()

@@ -45,5 +45,40 @@
     "error": {
       "no_unique_id": "One of these can't be shared, because it has no unique ID in Home Assistant."
     }
+  },
+  "services": {
+    "send_staff_alert": {
+      "name": "Send staff alert",
+      "description": "Has the reservation system send a staff alert: the alert email, and Staff Alerts to the staff types chosen for its kind on Administrator, System Setup, Staff Alerts.",
+      "fields": {
+        "title": {
+          "name": "Title",
+          "description": "What happened, in a few words. The place's name goes before it."
+        },
+        "message": {
+          "name": "Message",
+          "description": "More about it (optional)."
+        },
+        "kind": {
+          "name": "Kind",
+          "description": "Which alert it is on the Staff Alerts page, so each can go to different staff."
+        },
+        "place": {
+          "name": "Place",
+          "description": "The place's status sensor, if it's about one: staff groups then narrow who hears about it."
+        }
+      }
+    }
+  },
+  "selector": {
+    "alert_kind": {
+      "options": {
+        "door": "Door opened",
+        "code": "Lock code added or deleted",
+        "motion": "Motion",
+        "water": "Water flowing",
+        "other": "Other"
+      }
+    }
   }
 }
