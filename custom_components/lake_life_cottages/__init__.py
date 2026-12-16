@@ -34,9 +34,12 @@ PROTOCOL = 3
 RETRY_SECONDS = 10
 REFUSED_RETRY_SECONDS = 60
 
-# The staff alerts an automation can send, and how long it waits to hear
-# they were sent (seconds)
-ALERT_KINDS = ("door", "code", "motion", "water", "other")
+# The staff alerts an automation can send: one of the kinds on the
+# reservation system's Staff Alerts page (which says if there's no such
+# kind); and how long it waits to hear they were sent (seconds)
+ALERT_KIND_PATTERN = r"^[a-z][a-z0-9]{0,29}$"
+# how it's sent: staff phones' pop-ups, the alert email, or both
+ALERT_SENDS = ("both", "popup", "email")
 ALERT_SECONDS = 15
 
 SERVICE_SEND_STAFF_ALERT = "send_staff_alert"
@@ -44,8 +47,11 @@ SEND_STAFF_ALERT_SCHEMA = vol.Schema(
     {
         vol.Required("title"): vol.All(cv.string, vol.Length(min=1, max=120)),
         vol.Optional("message"): vol.All(cv.string, vol.Length(max=1000)),
-        vol.Optional("kind", default="other"): vol.In(ALERT_KINDS),
+        vol.Required("kind"): vol.All(cv.string, vol.Match(ALERT_KIND_PATTERN)),
         vol.Optional("place"): cv.entity_id,
+        vol.Optional("send", default="both"): vol.In(ALERT_SENDS),
+        # its pop-up shown at once, even on a phone saving battery
+        vol.Optional("urgent", default=False): cv.boolean,
     }
 )
 
@@ -99,6 +105,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             call.data["title"],
             call.data.get("message"),
             place_id,
+            call.data["send"],
+            call.data["urgent"],
         )
 
     hass.services.async_register(
@@ -206,7 +214,13 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
             _LOGGER.info("WebSocket background task cancelled successfully")
 
     async def async_send_alert(
-        self, kind: str, title: str, message: str | None, place: str | None
+        self,
+        kind: str,
+        title: str,
+        message: str | None,
+        place: str | None,
+        send: str = "both",
+        urgent: bool = False,
     ) -> None:
         """Send a staff alert, and raise if it isn't sent."""
         if self._ws is None:
@@ -225,6 +239,10 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                     "title": title,
                     **({"message": message} if message else {}),
                     **({"place": place} if place else {}),
+                    # (left out for both, as before 1.4.1)
+                    **({"send": send} if send != "both" else {}),
+                    # (left out when not, as before 1.5.0)
+                    **({"urgent": True} if urgent else {}),
                 }
             )
             try:

@@ -53,95 +53,167 @@ Alerts about devices, such as a door opened, motion or water flowing, are your o
 | --------- | -------------------------------------------------------------------------------------------------------------------- |
 | `title`   | What happened, in a few words. When there's a place, its name goes in front.                                         |
 | `message` | More about it (optional).                                                                                            |
-| `kind`    | `door`, `code` (a lock code added or deleted), `motion`, `water` or `other`: each is its own alert on the Staff Alerts page. |
+| `kind`    | Which alert it is (required): one of the kinds on the Staff Alerts page, `door`, `code` (a lock code added or deleted), `motion`, `water`, `other`, or one an administrator added (below). Each goes to the staff types chosen for it. |
 | `place`   | A place's status sensor, if it's about a place. Staff limited to some reservable groups only hear about their own.  |
+| `send`    | `both` (the default): a pop-up on staff phones and the alert email; `popup`: the pop-up only; `email`: the email only. |
+| `urgent`  | `true`: the pop-up is shown at once, even on a phone saving battery. Left out, it may wait a few minutes. The email is the same either way. |
 
 The action fails if the reservation system can't be reached or doesn't send it, which shows in the automation's trace. At most 30 alerts are sent every 10 minutes from each Home Assistant.
 
-Use the place status sensors as conditions, so alerts only come when they matter. These examples use made-up entity names: change them to yours.
+So staff can choose the alerts they want, the kinds are a list an administrator keeps on the Staff Alerts page, under Home Assistant. It starts with door, code, motion, water and other; **Add Alert** adds one, with a name such as Laundry. The page shows each one's kind (`laundry`, made from the name: lowercase letters and digits), which is what the automation gives (`kind: laundry`; type it in, since the action's list only has the first five). Then tick the staff types that get it, as for any alert. A kind that isn't on the page is refused, and the action fails. Renaming one keeps its kind; removing one stops automations that use it. Once your automations have kinds of their own, Other device alerts can be removed too.
 
-Motion in a cottage that should be empty:
+Use the place status sensors as conditions, so alerts only come when they matter. Compare a status by its `status_name` attribute (such as `readyforguest`) rather than its wording, which can change.
+
+One automation can cover every cottage: list each cottage's sensor as a trigger, and work out the cottage's status sensor from the one that fired. These examples use made-up entity names, with numbers in them, such as `binary_sensor.motion_07_motion_detection` for Cottage 7's motion sensor and `sensor.cottage_7_status` for its status: change them to yours. Check your status sensors' entity ids in **Settings > Devices & services > Entities** first:
+
+- they're made from the place's name, so they may have no leading zero (`cottage_7`) where your devices do (`motion_07`): `| int` turns `07` into `7`
+- if an entity already had that id when the integration made its sensor, its sensor gets `_2` on the end (`sensor.cottage_7_status_2`). Delete the old entity (and, if it was a helper, its entry in the entities list), then change the sensor's entity id back
+
+To try one, set a sensor's state in **Developer tools > States** (`off`, then `on`) and look at the automation's **Traces**: they show the `place` it worked out, and why it stopped.
+
+Motion in a cottage that's ready for a guest:
 
 ```yaml
-alias: Motion in Cottage 3 while it's empty
+alias: Motion in a cottage while it's ready for a guest
 triggers:
   - trigger: state
-    entity_id: binary_sensor.cottage_3_motion
+    entity_id:
+      - binary_sensor.motion_01_motion_detection
+      - binary_sensor.motion_02_motion_detection
+      - binary_sensor.motion_03_motion_detection
     from: "off"
     to: "on"
+variables:
+  place: >
+    {{ 'sensor.cottage_' ~ (trigger.entity_id
+       | regex_findall_index('motion_(\d+)_motion_detection') | int) ~ '_status' }}
 conditions:
-  - condition: state
-    entity_id: sensor.cottage_3_status
-    state: Ready for Guest
+  - condition: template
+    value_template: "{{ state_attr(place, 'status_name') == 'readyforguest' }}"
 actions:
   - action: lake_life_cottages.send_staff_alert
     data:
       kind: motion
+      urgent: true
       title: Motion while it's ready for a guest
-      place: sensor.cottage_3_status
-mode: single
+      place: "{{ place }}"
+mode: parallel
 ```
 
-Water flowing while nobody's there:
+`mode: parallel` runs it for each cottage as it happens: with `single`, motion in a second cottage while the first's alert is being sent would be missed.
+
+Water flowing in a cottage nobody's in, except while staff are turning it over:
 
 ```yaml
-alias: Water flowing in Cottage 3 while it's empty
+alias: Water flowing in an empty cottage
 triggers:
   - trigger: numeric_state
-    entity_id: sensor.cottage_3_water_flow
+    entity_id:
+      - sensor.valve_01_water_flow
+      - sensor.valve_02_water_flow
+      - sensor.valve_03_water_flow
     above: 0
+variables:
+  place: >
+    {{ 'sensor.cottage_' ~ (trigger.entity_id
+       | regex_findall_index('valve_(\d+)_water_flow') | int) ~ '_status' }}
 conditions:
-  - condition: state
-    entity_id: sensor.cottage_3_status
-    attribute: occupied
-    state: false
-  - condition: not
-    conditions:
-      - condition: state
-        entity_id: sensor.cottage_3_status
-        state:
-          - Needs Checkout Walkthrough
-          - Needs Inspection
-          - Needs Cleaning
+  - condition: template
+    value_template: >
+      {{ state_attr(place, 'occupied') == false
+         and state_attr(place, 'status_name') not in
+             ['needscheckoutwalkthrough', 'needsinspection', 'needscleaning'] }}
 actions:
   - action: lake_life_cottages.send_staff_alert
     data:
       kind: water
+      urgent: true
       title: Water flowing
-      message: "{{ states('sensor.cottage_3_water_flow') }} flowing while it's empty"
-      place: sensor.cottage_3_status
-mode: single
+      message: "{{ states(trigger.entity_id) }} flowing while it's empty"
+      place: "{{ place }}"
+mode: parallel
 ```
 
-A door opened at its keypad or by hand (Z-Wave locks), except while a guest is there:
+A cottage's door opened at its keypad or by hand (Z-Wave locks), except while a guest is there. The cottage comes from the lock's name, here `Guest Lock 07`:
 
 ```yaml
-alias: Cottage 3 door opened
+alias: A cottage's door opened
 triggers:
   - trigger: event
     event_type: zwave_js_notification
     event_data:
       label: Access Control
+variables:
+  lock: >
+    {{ device_attr(trigger.event.data.device_id, 'name_by_user')
+       or device_attr(trigger.event.data.device_id, 'name') or '' }}
+  number: >
+    {{ lock | regex_findall_index('^Guest Lock (\d+)$')
+       if lock is match('^Guest Lock \d+$') else '' }}
+  place: "{{ 'sensor.cottage_' ~ (number | int) ~ '_status' if number else '' }}"
 conditions:
   - condition: template
     value_template: >
-      {{ device_attr(trigger.event.data.device_id, 'name_by_user') == 'Cottage 3 Lock'
+      {{ place != ''
          and trigger.event.data.event_label not in
-             ['RF lock operation', 'RF unlock operation'] }}
-  - condition: state
-    entity_id: sensor.cottage_3_status
-    attribute: occupied
-    state: false
+             ['RF lock operation', 'RF unlock operation']
+         and state_attr(place, 'occupied') == false }}
 actions:
   - action: lake_life_cottages.send_staff_alert
     data:
       kind: door
+      urgent: true
       title: "{{ trigger.event.data.event_label }}"
       message: >
         {% set slot = trigger.event.data.parameters.userId | default(none) %}
         {{ trigger.event.data.event_label }}{{ ' (code slot ' ~ slot ~ ')' if slot else '' }}
-      place: sensor.cottage_3_status
+      place: "{{ place }}"
 mode: queued
+```
+
+A pop-up only, with no email, for something staff just need to know, such as the dryer finishing (here a power-monitoring plug, `sensor.dryer_power`: check its history for the watts it draws running and idle). It uses a Laundry alert added on the Staff Alerts page, so only the staff who want it get it, and isn't urgent:
+
+```yaml
+alias: Dryer finished
+triggers:
+  - trigger: numeric_state
+    entity_id: sensor.dryer_power
+    below: 5
+    for: "00:02:00"
+conditions:
+  # (it was running, not just idle)
+  - condition: template
+    value_template: "{{ trigger.from_state.state | float(0) > 50 }}"
+actions:
+  - action: lake_life_cottages.send_staff_alert
+    data:
+      kind: laundry
+      send: popup
+      title: Dryer finished
+mode: single
+```
+
+The Z-Wave hub jammed or unresponsive for more than a minute. Z-Wave JS's controller has a status sensor (here `sensor.hub_status`: `ready`, `jammed` or `unresponsive`):
+
+```yaml
+alias: Z-Wave hub not ready
+triggers:
+  - trigger: state
+    entity_id: sensor.hub_status
+    to:
+      - jammed
+      - unresponsive
+    for: "00:01:00"
+actions:
+  - action: lake_life_cottages.send_staff_alert
+    data:
+      kind: other
+      title: "Z-Wave hub {{ trigger.to_state.state }}"
+      message: >
+        The Z-Wave hub has been {{ trigger.to_state.state }} since
+        {{ trigger.to_state.last_changed.strftime('%-I:%M %p') }}: locks,
+        thermostats and switches may not answer.
+mode: single
 ```
 
 A lock code added or deleted on any shared Z-Wave lock, with the lock and the slot. Z-Wave JS calls these "New user code added" (event 14), "Single user code deleted" (event 13) and "All user codes deleted" (event 12, which has no slot). Locks differ in which they send, and some send them for codes the reservation system sets too: listen for `zwave_js_notification` in **Settings > Developer tools > Events** while changing a code to see what yours send.
@@ -168,10 +240,11 @@ actions:
   - action: lake_life_cottages.send_staff_alert
     data:
       kind: code
+      urgent: true
       title: "{{ trigger.event.data.event_label }} on {{ lock }}"
       message: >
         {{ trigger.event.data.event_label }} on {{ lock }}{{ ', slot ' ~ slot if slot else '' }}
 mode: queued
 ```
 
-A status's exact wording is whatever your reservation system calls it: check the sensor in **Settings > Devices & services > Entities**.
+A status's `status_name` and wording are whatever your reservation system has: check a sensor's attributes in **Settings > Devices & services > Entities**, or with `{{ state_attr('sensor.cottage_7_status', 'status_name') }}` in **Developer tools > Template**.

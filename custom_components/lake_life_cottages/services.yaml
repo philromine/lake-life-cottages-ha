@@ -11,16 +11,33 @@ send_staff_alert:
         text:
           multiline: true
     kind:
-      default: other
+      required: true
+      example: "laundry"
       selector:
         select:
           translation_key: alert_kind
+          # (the kinds the Staff Alerts page starts with; any kind there
+          # can be typed in)
+          custom_value: true
           options:
             - door
             - code
             - motion
             - water
             - other
+    send:
+      default: both
+      selector:
+        select:
+          translation_key: alert_send
+          options:
+            - both
+            - popup
+            - email
+    urgent:
+      default: false
+      selector:
+        boolean:
     place:
       selector:
         entity:
