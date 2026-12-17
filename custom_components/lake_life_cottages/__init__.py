@@ -54,6 +54,13 @@ SEND_STAFF_ALERT_SCHEMA = vol.Schema(
         vol.Optional("send"): vol.In(ALERT_SENDS),
         # its pop-up shown at once, even on a phone saving battery
         vol.Optional("urgent", default=False): cv.boolean,
+        # a shared lock it's about, and the code slot its keypad said was
+        # used: the reservation system adds who (1.6.0). Empty is left out,
+        # so an automation's template can leave one empty.
+        vol.Optional("lock"): vol.Any(None, "", cv.entity_id),
+        vol.Optional("slot"): vol.Any(
+            None, "", vol.All(vol.Coerce(int), vol.Range(min=1, max=255))
+        ),
     }
 )
 
@@ -96,18 +103,39 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                     f"{call.data['place']} isn't a Lake Life Cottages place's status"
                 )
             place_id = entity.unique_id.removeprefix(prefix)
-        elif len(coordinators) == 1:
-            coordinator = next(iter(coordinators.values()))
-        else:
-            raise ServiceValidationError(
-                "Choose a place, so it's clear which connection sends the alert"
-            )
+        lock_id: str | None = None
+        if call.data.get("lock"):
+            # (a lock shared on the connection, by its registry ID)
+            entity = er.async_get(hass).async_get(call.data["lock"])
+            sharing = [
+                c
+                for c in coordinators.values()
+                if entity and c.shared_kind(entity.id) == "lock"
+            ]
+            if coordinator is not None:
+                sharing = [c for c in sharing if c is coordinator]
+            if entity is None or not sharing:
+                raise ServiceValidationError(
+                    f"{call.data['lock']} isn't a lock shared with the reservation system"
+                    + (" at that place's connection" if coordinator else "")
+                )
+            coordinator = sharing[0]
+            lock_id = entity.id
+        if coordinator is None:
+            if len(coordinators) == 1:
+                coordinator = next(iter(coordinators.values()))
+            else:
+                raise ServiceValidationError(
+                    "Choose a place, so it's clear which connection sends the alert"
+                )
         await coordinator.async_send_alert(
             call.data["kind"],
             call.data["title"],
             call.data.get("message"),
             place_id,
             call.data["urgent"],
+            lock_id,
+            call.data.get("slot") or None,
         )
 
     hass.services.async_register(
@@ -214,6 +242,10 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
             self._bg_task.cancel()
             _LOGGER.info("WebSocket background task cancelled successfully")
 
+    def shared_kind(self, registry_id: str) -> str | None:
+        """Return a device's kind if it's shared here, else None."""
+        return self._devices.kind_of(registry_id)
+
     async def async_send_alert(
         self,
         kind: str,
@@ -221,6 +253,8 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
         message: str | None,
         place: str | None,
         urgent: bool = False,
+        lock: str | None = None,
+        slot: int | None = None,
     ) -> None:
         """Send a staff alert, and raise if it isn't sent."""
         if self._ws is None:
@@ -241,6 +275,8 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                     **({"place": place} if place else {}),
                     # (left out when not, as before 1.5.0)
                     **({"urgent": True} if urgent else {}),
+                    **({"lock": lock} if lock else {}),
+                    **({"slot": slot} if slot is not None else {}),
                 }
             )
             try:

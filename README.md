@@ -56,6 +56,8 @@ Alerts about devices, such as a door opened, motion or water flowing, are your o
 | `kind`    | Which alert it is (required): one of the kinds on the Staff Alerts page, `door`, `code` (a lock code added or deleted), `motion`, `water`, `other`, or one an administrator added (below). Each goes to the staff types chosen for it. |
 | `place`   | A place's status sensor, if it's about a place. Staff limited to some reservable groups only hear about their own.  |
 | `urgent`  | `true`: the pop-up is shown at once, even on a phone saving battery. Left out, it may wait a few minutes. An email is the same either way. |
+| `lock`    | A shared lock, if it's about one (empty is the same as left out). If it was locked or unlocked from the reservation system's staff pages in the last minute or so, " by" and who did it go after the title. |
+| `slot`    | The code slot its keypad said was used (`userId` in the event), if any (empty is the same as left out). Whose code it is goes after the title: " by" and the staff member's name for slots 40 to 60, or "with the guest's code" for slot 2. |
 
 The action fails if the reservation system can't be reached or doesn't send it, which shows in the automation's trace. At most 30 alerts are sent every 10 minutes from each Home Assistant.
 
@@ -368,5 +370,55 @@ actions:
         {{ trigger.event.data.event_label }} on {{ lock }}{{ ', slot ' ~ slot if slot else '' }}
 mode: queued
 ```
+
+A staff door (such as `Lock Laundry` or a barn door) locked or unlocked, and by whom: at its keypad (the staff member whose code it was), by hand, by itself, or from the reservation system's staff pages (who did it there). List the staff doors' lock names in `doors`. It uses a Staff Door alert added on the Staff Alerts page (here `staffdoor`), so only the staff who want it get it:
+
+```yaml
+alias: Staff door locked or unlocked
+triggers:
+  - trigger: event
+    event_type: zwave_js_notification
+    event_data:
+      label: Access Control
+variables:
+  doors:
+    - Lock Laundry
+    - Lock Barn Kitchen
+  door: >
+    {{ device_attr(trigger.event.data.device_id, 'name_by_user')
+       or device_attr(trigger.event.data.device_id, 'name') or '' }}
+  label: "{{ trigger.event.data.event_label | lower }}"
+conditions:
+  # (every lock and unlock: "Keypad unlock operation", "RF lock operation",
+  # "Manual unlock operation", "Auto lock locked operation" and so on)
+  - condition: template
+    value_template: "{{ door in doors and 'lock operation' in label }}"
+actions:
+  - variables:
+      lock: >
+        {{ device_entities(trigger.event.data.device_id)
+           | select('match', 'lock\\.') | first | default('') }}
+      parameters: "{{ trigger.event.data.parameters | default({}) }}"
+      slot: >
+        {{ parameters.userId if parameters is mapping and 'userId' in parameters
+           else '' }}
+      did: "{{ 'unlocked' if 'unlock' in label else 'locked' }}"
+      how: >
+        {{ 'at its keypad' if 'keypad' in label
+           else 'remotely' if label.startswith('rf ')
+           else 'by hand' if 'manual' in label
+           else 'by itself' if 'auto' in label
+           else '' }}
+  - action: lake_life_cottages.send_staff_alert
+    data:
+      kind: staffdoor
+      title: "{{ door }} {{ did }} {{ how }}"
+      message: "{{ trigger.event.data.event_label }}"
+      lock: "{{ lock }}"
+      slot: "{{ slot }}"
+mode: queued
+```
+
+The reservation system adds who to the title, such as "Lock Laundry unlocked at its keypad by Jane Smith". A remote lock or unlock is named for the person only if it was asked for in the reservation system in the last minute or so; one from Home Assistant itself has no name. Locks differ in what they send: listen for `zwave_js_notification` in **Settings > Developer tools > Events** while using a door to see yours. A lock that sends no `userId` for its keypad can't say whose code it was.
 
 A status's `status_name` and wording are whatever your reservation system has: check a sensor's attributes in **Settings > Devices & services > Entities**, or with `{{ state_attr('sensor.cottage_7_status', 'status_name') }}` in **Developer tools > Template**.

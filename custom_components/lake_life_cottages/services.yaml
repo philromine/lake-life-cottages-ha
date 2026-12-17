@@ -34,3 +34,14 @@ send_staff_alert:
         entity:
           integration: lake_life_cottages
           domain: sensor
+    lock:
+      selector:
+        entity:
+          domain: lock
+    slot:
+      example: 43
+      selector:
+        number:
+          min: 1
+          max: 255
+          mode: box

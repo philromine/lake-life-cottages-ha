@@ -70,6 +70,14 @@
         "place": {
           "name": "Place",
           "description": "The place's status sensor, if it's about one: staff groups then narrow who hears about it."
+        },
+        "lock": {
+          "name": "Lock",
+          "description": "A lock shared with the reservation system, if it's about one. If it was locked or unlocked from a staff page in the last minute or so, who did it is added to the title."
+        },
+        "slot": {
+          "name": "Code slot",
+          "description": "The code slot its keypad said was used (the event's userId), if any: whose code it is, such as a staff member's, is added to the title."
         }
       }
     }

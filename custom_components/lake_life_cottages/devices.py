@@ -147,6 +147,10 @@ class SharedDevices:
         self._unlisten: list[CALLBACK_TYPE] = []
         self._cancel_timer: CALLBACK_TYPE | None = None
 
+    def kind_of(self, registry_id: str) -> str | None:
+        """Return a shared device's kind, or None if it isn't shared."""
+        return self._kinds.get(registry_id)
+
     @callback
     def start(self) -> None:
         """Send the whole list, as after signing in, and then the changes."""
