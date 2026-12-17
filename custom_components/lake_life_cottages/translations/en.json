@@ -49,7 +49,7 @@
   "services": {
     "send_staff_alert": {
       "name": "Send staff alert",
-      "description": "Has the reservation system send a staff alert: the alert email, Staff Alerts pop-ups to the staff types chosen for its kind on Administrator, System Setup, Staff Alerts, or both.",
+      "description": "Has the reservation system send a staff alert to the staff types chosen for its kind on Administrator, System Setup, Staff Alerts, each by pop-up, email or both, as they chose.",
       "fields": {
         "title": {
           "name": "Title",
@@ -63,13 +63,9 @@
           "name": "Kind",
           "description": "Which alert it is on the Staff Alerts page, so each can go to different staff: the kind shown there (such as laundry)."
         },
-        "send": {
-          "name": "Send",
-          "description": "A pop-up on staff phones, the alert email, or both."
-        },
         "urgent": {
           "name": "Urgent",
-          "description": "Shows the pop-up at once, even on a phone saving battery. Otherwise it may wait a few minutes."
+          "description": "Shows the pop-up at once, even on a phone saving battery. Otherwise it may wait a few minutes. (Each staff member chooses pop-ups, email or both.)"
         },
         "place": {
           "name": "Place",
@@ -86,13 +82,6 @@
         "motion": "Motion",
         "water": "Water flowing",
         "other": "Other device alerts"
-      }
-    },
-    "alert_send": {
-      "options": {
-        "both": "Pop-up and email",
-        "popup": "Pop-up only",
-        "email": "Email only"
       }
     }
   }

@@ -38,7 +38,9 @@ REFUSED_RETRY_SECONDS = 60
 # reservation system's Staff Alerts page (which says if there's no such
 # kind); and how long it waits to hear they were sent (seconds)
 ALERT_KIND_PATTERN = r"^[a-z][a-z0-9]{0,29}$"
-# how it's sent: staff phones' pop-ups, the alert email, or both
+# how it was sent, before 1.5.1 (each staff member now chooses pop-ups,
+# email or both for themselves): still taken, so automations that set it
+# keep working, but not sent on
 ALERT_SENDS = ("both", "popup", "email")
 ALERT_SECONDS = 15
 
@@ -49,7 +51,7 @@ SEND_STAFF_ALERT_SCHEMA = vol.Schema(
         vol.Optional("message"): vol.All(cv.string, vol.Length(max=1000)),
         vol.Required("kind"): vol.All(cv.string, vol.Match(ALERT_KIND_PATTERN)),
         vol.Optional("place"): cv.entity_id,
-        vol.Optional("send", default="both"): vol.In(ALERT_SENDS),
+        vol.Optional("send"): vol.In(ALERT_SENDS),
         # its pop-up shown at once, even on a phone saving battery
         vol.Optional("urgent", default=False): cv.boolean,
     }
@@ -105,7 +107,6 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             call.data["title"],
             call.data.get("message"),
             place_id,
-            call.data["send"],
             call.data["urgent"],
         )
 
@@ -219,7 +220,6 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
         title: str,
         message: str | None,
         place: str | None,
-        send: str = "both",
         urgent: bool = False,
     ) -> None:
         """Send a staff alert, and raise if it isn't sent."""
@@ -239,8 +239,6 @@ class WebSocketDataCoordinator(DataUpdateCoordinator[dict]):
                     "title": title,
                     **({"message": message} if message else {}),
                     **({"place": place} if place else {}),
-                    # (left out for both, as before 1.4.1)
-                    **({"send": send} if send != "both" else {}),
                     # (left out when not, as before 1.5.0)
                     **({"urgent": True} if urgent else {}),
                 }

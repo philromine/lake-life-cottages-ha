@@ -47,7 +47,7 @@ Go to **Settings > Devices & services > Lake Life Cottages**, open the menu next
 
 ## Staff alerts
 
-Alerts about devices, such as a door opened, motion or water flowing, are your own automations. Use the **Lake Life Cottages: Send staff alert** action (`lake_life_cottages.send_staff_alert`) to have the reservation system send one. It sends the alert email, and alerts to the phones of the staff types an administrator chose for that kind of alert (**Administrator, System Setup, Staff Alerts**, under Home Assistant).
+Alerts about devices, such as a door opened, motion or water flowing, are your own automations. Use the **Lake Life Cottages: Send staff alert** action (`lake_life_cottages.send_staff_alert`) to have the reservation system send one. It goes to the staff types an administrator chose for that kind of alert (**Administrator, System Setup, Staff Alerts**, under Home Assistant), each as they chose under **My Alerts**: a pop-up on their phones, an email, or both.
 
 | Field     | What it is                                                                                                           |
 | --------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -55,8 +55,7 @@ Alerts about devices, such as a door opened, motion or water flowing, are your o
 | `message` | More about it (optional).                                                                                            |
 | `kind`    | Which alert it is (required): one of the kinds on the Staff Alerts page, `door`, `code` (a lock code added or deleted), `motion`, `water`, `other`, or one an administrator added (below). Each goes to the staff types chosen for it. |
 | `place`   | A place's status sensor, if it's about a place. Staff limited to some reservable groups only hear about their own.  |
-| `send`    | `both` (the default): a pop-up on staff phones and the alert email; `popup`: the pop-up only; `email`: the email only. |
-| `urgent`  | `true`: the pop-up is shown at once, even on a phone saving battery. Left out, it may wait a few minutes. The email is the same either way. |
+| `urgent`  | `true`: the pop-up is shown at once, even on a phone saving battery. Left out, it may wait a few minutes. An email is the same either way. |
 
 The action fails if the reservation system can't be reached or doesn't send it, which shows in the automation's trace. At most 30 alerts are sent every 10 minutes from each Home Assistant.
 
@@ -101,6 +100,67 @@ mode: parallel
 ```
 
 `mode: parallel` runs it for each cottage as it happens: with `single`, motion in a second cottage while the first's alert is being sent would be missed.
+
+A motion sensor can be turned off once someone's in a cottage, so it stops reporting (saving its battery and Z-Wave traffic) until the cottage's status changes again, and on again then. These two do that. They use Z-Wave configuration parameter 6 (1 on, 0 off), which is what the cottages' motion sensors use; check yours in **Settings > Devices & services > Devices**, the sensor, **Configure**.
+
+On when a cottage's status changes:
+
+```yaml
+alias: Motion sensor on when a cottage's status changes
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.cottage_1_status
+      - sensor.cottage_2_status
+      - sensor.cottage_3_status
+    # (not_from/not_to: a change of status, not of its other attributes)
+    not_from: unavailable
+    not_to: unavailable
+variables:
+  motion: >
+    {{ 'binary_sensor.motion_%02d_motion_detection'
+       | format(trigger.entity_id | regex_findall_index('cottage_(\d+)_status') | int) }}
+actions:
+  - action: zwave_js.set_config_parameter
+    target:
+      entity_id: "{{ motion }}"
+    data:
+      parameter: 6
+      value: 1
+mode: parallel
+```
+
+Off at the first motion while the cottage isn't ready for a guest (staff or a guest are in). Its status unknown, as while Home Assistant starts, it's left on:
+
+```yaml
+alias: Motion sensor off once someone's in a cottage
+triggers:
+  - trigger: state
+    entity_id:
+      - binary_sensor.motion_01_motion_detection
+      - binary_sensor.motion_02_motion_detection
+      - binary_sensor.motion_03_motion_detection
+    from: "off"
+    to: "on"
+variables:
+  place: >
+    {{ 'sensor.cottage_' ~ (trigger.entity_id
+       | regex_findall_index('motion_(\d+)_motion_detection') | int) ~ '_status' }}
+conditions:
+  - condition: template
+    value_template: >
+      {{ state_attr(place, 'status_name') not in ['readyforguest', None] }}
+actions:
+  - action: zwave_js.set_config_parameter
+    target:
+      entity_id: "{{ trigger.entity_id }}"
+    data:
+      parameter: 6
+      value: 0
+mode: parallel
+```
+
+The motion alert above still fires for the motion that turns it off: both are triggered by the same change.
 
 Water flowing in a cottage nobody's in, except while staff are turning it over:
 
@@ -188,10 +248,72 @@ actions:
   - action: lake_life_cottages.send_staff_alert
     data:
       kind: laundry
-      send: popup
       title: Dryer finished
 mode: single
 ```
+
+A room staying too cold or too hot for its thermostat, such as a heater that's off at its breaker or out of fuel, or an air conditioner that's stopped cooling. It fires when the room has been at least 2 degrees outside the thermostat's settings for an hour and hasn't come 1 degree closer in that hour: below the heat setting while set to heat or auto (`target_temp_low`, or `temperature` in heat), or above the cool setting while set to cool or auto (`target_temp_high`, or `temperature` in cool). It doesn't need the thermostat to report whether it's heating or cooling, and alerts whether the heater or air conditioner has failed or the thermostat never asked for it. List each thermostat with its place's status sensor. It uses a Climate alert added on the Staff Alerts page:
+
+```yaml
+alias: Thermostat's room not warming or cooling
+triggers:
+  - trigger: numeric_state
+    entity_id:
+      - climate.thermostat_01
+      - climate.thermostat_02
+      - climate.thermostat_03
+    # (how far the room is outside the settings its mode uses)
+    value_template: >
+      {% set a = state.attributes %}
+      {% set t = a.current_temperature %}
+      {% set dual = state.state in ['auto', 'heat_cool'] %}
+      {% set low = a.target_temp_low if dual
+         else a.temperature if state.state == 'heat' else none %}
+      {% set high = a.target_temp_high if dual
+         else a.temperature if state.state == 'cool' else none %}
+      {% if t is not number %}0
+      {% elif low is number and t < low %}{{ low - t }}
+      {% elif high is number and t > high %}{{ t - high }}
+      {% else %}0{% endif %}
+    above: 2
+    for: "01:00:00"
+variables:
+  places:
+    climate.thermostat_01: sensor.cottage_1_status
+    climate.thermostat_02: sensor.cottage_2_status
+    climate.thermostat_03: sensor.cottage_3_status
+  thermostat: "{{ trigger.entity_id }}"
+  place: "{{ places[thermostat] }}"
+  # (the room's temperature an hour ago, when it went 2 degrees outside)
+  start: "{{ trigger.to_state.attributes.current_temperature }}"
+  temp: "{{ state_attr(thermostat, 'current_temperature') }}"
+  # (true: too cold, false: too hot)
+  cold: >
+    {% set a = trigger.to_state.attributes %}
+    {{ start < (a.target_temp_low or a.temperature) }}
+  setting: >
+    {{ state_attr(thermostat, 'target_temp_low' if cold else 'target_temp_high')
+       or state_attr(thermostat, 'temperature') }}
+conditions:
+  - condition: template
+    value_template: >
+      {{ states(thermostat) != 'off' and temp is number
+         and (temp < start + 1 if cold else temp > start - 1) }}
+actions:
+  - action: lake_life_cottages.send_staff_alert
+    data:
+      kind: climate
+      urgent: true
+      title: "{{ 'Not warming' if cold else 'Not cooling' }}"
+      message: >
+        Set to {{ 'heat' if cold else 'cool' }} to {{ setting }}°, but after an
+        hour it's {{ temp }}° (it was {{ start }}°)
+      place: "{{ place }}"
+mode: parallel
+max: 50
+```
+
+The room has to stay more than 2 degrees outside the settings for the whole hour: coming within 2 degrees, changing the mode, or a setting being moved toward the room's temperature starts the hour over. A large change in a setting, such as a cottage going from away to a guest's temperature, can take more than an hour to catch up with, which is why it also checks that the room has come at least 1 degree closer. It can't tell a failed heater or air conditioner from a thermostat that never asked for it, or from one losing ground on a very cold or hot day. A restart of Home Assistant during the hour drops that check. To try it, move a thermostat's setting well past the room's temperature with its heater or air conditioner switched off, or shorten `for` to a few minutes.
 
 The Z-Wave hub jammed or unresponsive for more than a minute. Z-Wave JS's controller has a status sensor (here `sensor.hub_status`: `ready`, `jammed` or `unresponsive`):
 

@@ -25,15 +25,6 @@ send_staff_alert:
             - motion
             - water
             - other
-    send:
-      default: both
-      selector:
-        select:
-          translation_key: alert_send
-          options:
-            - both
-            - popup
-            - email
     urgent:
       default: false
       selector:

@@ -12,6 +12,7 @@ from typing import Any
 
 from homeassistant.components.climate import (
     ATTR_CURRENT_TEMPERATURE,
+    ATTR_HVAC_ACTION,
     ATTR_TARGET_TEMP_HIGH,
     ATTR_TARGET_TEMP_LOW,
     HVACMode,
@@ -71,7 +72,8 @@ def _battery_entity_id(
 
 
 def _temperatures(state: State) -> Device:
-    """Return the temperature at a thermostat, and what it's set to."""
+    """Return the temperature at a thermostat, what it's set to, and what
+    it's doing (its hvac_action: heating, cooling, idle and so on)."""
     low = _number(state.attributes.get(ATTR_TARGET_TEMP_LOW))
     high = _number(state.attributes.get(ATTR_TARGET_TEMP_HIGH))
     if low is None and high is None:
@@ -83,6 +85,11 @@ def _temperatures(state: State) -> Device:
         "temperature": _number(state.attributes.get(ATTR_CURRENT_TEMPERATURE)),
         "low": low,
         "high": high,
+        "action": (
+            str(action)[:50]
+            if (action := state.attributes.get(ATTR_HVAC_ACTION)) is not None
+            else None
+        ),
     }
 
 
