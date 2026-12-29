@@ -54,6 +54,19 @@ def _number(value: Any) -> float | None:
 
 
 @callback
+def _node_status_entity_id(
+    registry: er.EntityRegistry, entry: er.RegistryEntry
+) -> str | None:
+    """Return the Z-Wave node status sensor of the device an entity belongs to."""
+    if entry.device_id is None or entry.platform != "zwave_js":
+        return None
+    for other in er.async_entries_for_device(registry, entry.device_id):
+        if other.platform == "zwave_js" and other.unique_id.endswith(".node_status"):
+            return other.entity_id
+    return None
+
+
+@callback
 def _battery_entity_id(
     registry: er.EntityRegistry, entry: er.RegistryEntry
 ) -> str | None:
@@ -99,6 +112,7 @@ def _describe(
     entry: er.RegistryEntry,
     kind: str,
     battery_entity_id: str | None,
+    node_status_entity_id: str | None,
 ) -> Device:
     """Return a device as reservationapi is told of it.
 
@@ -119,6 +133,13 @@ def _describe(
         level = _number(battery.state)
         if level is not None and 0 <= level <= 100:
             device["battery"] = level
+    # (Home Assistant keeps the last state of one that Z-Wave has given up on)
+    if (
+        node_status_entity_id
+        and (status := hass.states.get(node_status_entity_id))
+        and status.state == "dead"
+    ):
+        device["dead"] = True
     if state and kind == "thermostat":
         device |= _temperatures(state)
         device["unit"] = str(hass.config.units.temperature_unit)
@@ -227,10 +248,15 @@ class SharedDevices:
             if entry is None:
                 continue  # it was removed from Home Assistant
             battery_entity_id = _battery_entity_id(registry, entry)
-            devices[id_] = _describe(self._hass, entry, kind, battery_entity_id)
+            node_status_entity_id = _node_status_entity_id(registry, entry)
+            devices[id_] = _describe(
+                self._hass, entry, kind, battery_entity_id, node_status_entity_id
+            )
             watch.add(entry.entity_id)
             if battery_entity_id:
                 watch.add(battery_entity_id)
+            if node_status_entity_id:
+                watch.add(node_status_entity_id)
         if watch != self._watching:
             if self._unwatch:
                 self._unwatch()

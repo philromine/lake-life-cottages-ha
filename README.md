@@ -371,7 +371,21 @@ actions:
 mode: queued
 ```
 
-A staff door (such as `Lock Laundry` or a barn door) locked or unlocked, and by whom: at its keypad (the staff member whose code it was), by hand, by itself, or from the reservation system's staff pages (who did it there). List the staff doors' lock names in `doors`. It uses a Staff Door alert added on the Staff Alerts page (here `staffdoor`), so only the staff who want it get it:
+A staff door (such as `Lock Laundry` or a barn door) locked or unlocked, and by whom: at its keypad (the staff member whose code it was), by hand, by itself, or from the reservation system's staff pages (who did it there). It uses a Staff Door alert added on the Staff Alerts page (here `staffdoor`), so only the staff who want it get it.
+
+It finds the staff doors by a label rather than a list of their names, so adding a staff door later doesn't mean changing the automation. You make one label, named `Staff door`, and put that same label on each staff door's lock. You type the name only when you create the label; for each lock you choose it from a list. The automation looks for the label by that name (capital letters and spaces don't matter), so it has to be called `Staff door`.
+
+For example, with three staff doors, `Lock Laundry`, `Lock Barn Kitchen` and `Lock Barn West`:
+
+1. Create the label, once: go to **Settings > Areas, labels & zones**, open the **Labels** tab, select **Create label**, enter `Staff door` as its name, and select **Create**.
+2. Put it on all three locks at once: go to **Settings > Devices & services** and open the **Devices** tab. Select **Enter selection mode**, tick `Lock Laundry`, `Lock Barn Kitchen` and `Lock Barn West`, then select **Add label** in the bar at the top (or in its three-dots menu) and choose **Staff door** from the list.
+3. Add the automation below, once, as it is.
+
+The label goes on each lock's device, as above, not on its lock entity (from the **Entities** tab): the lock's events name the device, and a device's labels aren't passed down to its entities.
+
+Labels belong to one Home Assistant. With staff doors on more than one, do all three steps on each: create its own `Staff door` label, put it on that Home Assistant's staff door locks, and add the automation there too.
+
+A staff door added later needs only step 2, for its lock. The automation:
 
 ```yaml
 alias: Staff door locked or unlocked
@@ -381,9 +395,6 @@ triggers:
     event_data:
       label: Access Control
 variables:
-  doors:
-    - Lock Laundry
-    - Lock Barn Kitchen
   door: >
     {{ device_attr(trigger.event.data.device_id, 'name_by_user')
        or device_attr(trigger.event.data.device_id, 'name') or '' }}
@@ -392,7 +403,9 @@ conditions:
   # (every lock and unlock: "Keypad unlock operation", "RF lock operation",
   # "Manual unlock operation", "Auto lock locked operation" and so on)
   - condition: template
-    value_template: "{{ door in doors and 'lock operation' in label }}"
+    value_template: >
+      {{ label_id('Staff door') in labels(trigger.event.data.device_id)
+         and 'lock operation' in label }}
 actions:
   - variables:
       lock: >
